@@ -1,0 +1,33 @@
+# @package _global_
+defaults:
+  - detector_base_image
+  - _self_
+
+paths:
+  biomedseg_root: "${oc.env:SAM3_BIOMEDSEG_ROOT,./data/detector_2d_coco}"
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/detector}"
+  checkpoint_path: ${oc.env:SAM3_CHECKPOINT_PATH,./checkpoints/sam3.pt}
+
+trainer:
+  max_epochs: 8
+  checkpoint:
+    save_dir: ${launcher.experiment_log_dir}/checkpoints
+    save_freq: 1
+
+  data:
+    train:
+      volume_aware_sampler: True
+      volume_max_slices:
+        CT: 4
+        MR: 10
+        PET: 204
+
+      enable_distributed_sampler: False
+      dataset:
+        ann_file: ${paths.biomedseg_root}/annotations/train_with_patches.coco.json
+        coco_json_loader:
+          include_negatives: False
+          max_negative_categories: 0
+
+launcher:
+  gpus_per_node: 4

@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - detector_v4_full_4ep_a100_8gpu_bs32
+  - _self_
+
+paths:
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/drsam3_detector}"
+
+trainer:
+  max_epochs: 10
+  data:
+    train:
+      volume_max_slices:
+        CT: 4
+        MR: 7
+        PET: null
+
+      rfs_cache_path: "${paths.biomedseg_root}/annotations/rfs_cache_drsam3_detector.pkl"

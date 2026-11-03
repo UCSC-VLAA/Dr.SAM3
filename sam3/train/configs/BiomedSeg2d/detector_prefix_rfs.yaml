@@ -1,0 +1,21 @@
+# @package _global_
+defaults:
+  - detector_prefix_prompt
+  - _self_
+
+paths:
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/detector}"
+
+trainer:
+  max_epochs: 4
+  data:
+    train:
+      volume_max_slices:
+        CT: 4
+        MR: 10
+        PET: null
+      enable_3axis_rule: False
+      rfs_enabled: True
+      rfs_mode: "volume_kcap_scale"
+      rfs_t: 0.01
+      rfs_use_modality_prefix: True

@@ -1,0 +1,50 @@
+# @package _global_
+
+defaults:
+  - detector_prefix_rfs
+  - _self_
+
+paths:
+  biomedseg_root: "${oc.env:SAM3_BIOMEDSEG_ROOT,./data/detector_2d_coco}"
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/detector}"
+
+scratch:
+
+  lr_scale: 0.2
+
+  scheduler_warmup: 500
+  scheduler_timescale: 2000
+  scheduler_cooldown: 1000
+
+  num_train_workers: 12
+  num_val_workers: 4
+
+  train_batch_size: 16
+
+  target_epoch_size: 5000
+
+trainer:
+  max_epochs: 2
+
+
+
+
+
+
+  skip_first_val: True
+  data:
+    train:
+
+      rfs_mode: "volume_kcap_scale_fill"
+
+      bg_ratio_limit:
+        PET: 0.25
+    val: null
+  meters:
+    val: null
+
+launcher:
+  gpus_per_node: 8
+
+submitit:
+  cpus_per_task: 24

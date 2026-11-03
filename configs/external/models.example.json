@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "notes": "Copy to models.local.json and adjust paths. Relative paths resolve against this JSON file. The tracker also needs the base SAM3 checkpoint via SAM3_CHECKPOINT_PATH.",
+  "models": [
+    {
+      "name": "drsam3_detector",
+      "backend": "detector",
+      "detector_checkpoint": "../../checkpoints/drsam3_detector.pt",
+      "checkpoint_sha256": {
+        "detector": "3fdba81c3da25bebcaf3ffe08840e370d6be67b2aad698d50cba0e7d97411fa7"
+      },
+      "parameters": {
+        "img_size": 504,
+        "threshold": 0.5,
+        "batch_size": 8,
+        "assembly_mode": "confidence"
+      },
+      "provenance": {
+        "method": "Dr.SAM3-D (detector only)"
+      }
+    },
+    {
+      "name": "drsam3_tracker",
+      "backend": "tracker",
+      "detector_checkpoint": "../../checkpoints/drsam3_detector.pt",
+      "tracker_checkpoint": "../../checkpoints/drsam3_tracker.pt",
+      "checkpoint_sha256": {
+        "detector": "3fdba81c3da25bebcaf3ffe08840e370d6be67b2aad698d50cba0e7d97411fa7",
+        "tracker": "cca771eb7afaa1970faba45b716ae76357b8f4e9496bdfae953970f51e949a7a"
+      },
+      "parameters": {
+        "img_size": 504,
+        "threshold": 0.5,
+        "batch_size": 8,
+        "assembly_mode": "confidence"
+      },
+      "provenance": {
+        "method": "Dr.SAM3-T (detector + tracker)"
+      }
+    },
+    {
+      "name": "external_baseline_example",
+      "enabled": false,
+      "backend": "predictions",
+      "predictions_dir": "../../external_predictions/replace_with_method_and_dataset",
+      "provenance": {
+        "method": "REPLACE with the method name and version",
+        "source": "REPLACE with how the predictions were produced (checkpoint, prompts, preprocessing)"
+      }
+    }
+  ]
+}

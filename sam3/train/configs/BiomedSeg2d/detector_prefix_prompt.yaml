@@ -1,0 +1,17 @@
+# @package _global_
+defaults:
+  - detector_patchsplit
+  - _self_
+
+paths:
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/detector}"
+
+trainer:
+  max_epochs: 4
+  data:
+    train:
+      dataset:
+        coco_json_loader:
+          include_negatives: False
+          max_negative_categories: 0
+          use_modality_prefix: True

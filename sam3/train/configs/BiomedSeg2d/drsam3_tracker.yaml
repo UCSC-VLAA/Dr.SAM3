@@ -1,0 +1,391 @@
+# @package _global_
+defaults:
+  - _self_
+
+paths:
+  workspace_root: ${oc.env:SAM3_WORKSPACE_ROOT,.}
+  run_name: ${oc.env:SAM3_TRACKER_RUN_NAME,drsam3_tracker}
+  biomedseg_root: ${paths.workspace_root}/tracker_data
+  experiment_log_dir: ${paths.workspace_root}/train_runs/${paths.run_name}
+  bpe_path: ${oc.env:SAM3_BPE_PATH,drsam3/assets/bpe_simple_vocab_16e6.txt.gz}
+  dump_file_name: ${paths.run_name}
+  base_tracker_checkpoint_path: ${oc.env:SAM3_BASE_TRACKER_CHECKPOINT,./checkpoints/sam3.pt}
+  backbone_checkpoint_path: ${oc.env:SAM3_DETECTOR_CHECKPOINT,./outputs/drsam3_detector/checkpoints/checkpoint_10.pt}
+
+biomedseg_video_train:
+  num_videos: -1
+  val_num_videos: 20
+
+  train_transforms:
+    - _target_: sam3.train.transforms.basic_for_api.ComposeAPI
+      transforms:
+        - _target_: sam3.train.transforms.segmentation.DecodeRle
+        - _target_: sam3.train.transforms.basic_for_api.RandomResizeAPI
+          sizes:
+            _target_: sam3.train.transforms.basic.get_random_resize_scales
+            size: ${scratch.resolution}
+            min_size: 400
+            rounded: false
+          max_size:
+            _target_: sam3.train.transforms.basic.get_random_resize_max_size
+            size: ${scratch.resolution}
+          square: true
+          consistent_transform: ${scratch.consistent_transform}
+        - _target_: sam3.train.transforms.basic_for_api.PadToSizeAPI
+          size: ${scratch.resolution}
+          consistent_transform: ${scratch.consistent_transform}
+        - _target_: sam3.train.transforms.basic_for_api.ToTensorAPI
+        - _target_: sam3.train.transforms.basic_for_api.NormalizeAPI
+          mean: ${scratch.train_norm_mean}
+          std: ${scratch.train_norm_std}
+    - _target_: sam3.train.transforms.filter_query_transforms.FlexibleFilterFindGetQueries
+      query_filter:
+        _target_: sam3.train.transforms.filter_query_transforms.FilterFindQueriesWithTooManyOut
+        max_num_objects: ${scratch.max_ann_per_img}
+
+  val_transforms:
+    - _target_: sam3.train.transforms.basic_for_api.ComposeAPI
+      transforms:
+        - _target_: sam3.train.transforms.segmentation.DecodeRle
+        - _target_: sam3.train.transforms.basic_for_api.RandomResizeAPI
+          sizes: ${scratch.resolution}
+          max_size:
+            _target_: sam3.train.transforms.basic.get_random_resize_max_size
+            size: ${scratch.resolution}
+          square: true
+          consistent_transform: false
+        - _target_: sam3.train.transforms.basic_for_api.ToTensorAPI
+        - _target_: sam3.train.transforms.basic_for_api.NormalizeAPI
+          mean: ${scratch.train_norm_mean}
+          std: ${scratch.train_norm_std}
+
+  loss:
+    _target_: sam3.train.loss.sam3_loss.SamTrackerLossWrapper
+    loss_fns_find:
+      - _target_: sam3.train.loss.loss_fns.BoxesForTracker
+        weight_dict:
+          loss_bbox: 10.0
+          loss_giou: 10.0
+      - _target_: sam3.train.loss.loss_fns.OcclusionForTracker
+        weight_dict:
+          loss_occlusion: 10.0
+        use_focal_loss: false
+        compute_aux: false
+      - _target_: sam3.train.loss.loss_fns.MasksForTracker
+        focal_alpha: 0.25
+        focal_gamma: 2.0
+        weight_dict:
+          loss_mask: 200.0
+          loss_dice: 10.0
+        compute_aux: false
+    scale_by_find_batch_size: ${scratch.scale_by_find_batch_size}
+
+scratch:
+  vid_mask_postprocessor:
+    _target_: sam3.eval.postprocessors.PostProcessNullOp
+
+  enable_segmentation: true
+  d_model: 256
+  pos_embed:
+    _target_: sam3.model.position_encoding.PositionEmbeddingSine
+    num_pos_feats: ${scratch.d_model}
+    normalize: true
+    scale: null
+    temperature: 10000
+
+  use_presence_eval: true
+  original_box_postprocessor:
+    _target_: sam3.eval.postprocessors.PostProcessImage
+    max_dets_per_img: -1
+    use_original_ids: true
+    use_original_sizes_box: true
+    use_presence: ${scratch.use_presence_eval}
+
+  matcher:
+    _target_: sam3.train.matcher.BinaryHungarianMatcherV2
+    focal: true
+    cost_class: 2.0
+    cost_bbox: 5.0
+    cost_giou: 2.0
+    alpha: 0.25
+    gamma: 2
+    stable: false
+  scale_by_find_batch_size: true
+
+  resolution: 504
+  consistent_transform: false
+  max_ann_per_img: 200
+
+  train_norm_mean: [0.5, 0.5, 0.5]
+  train_norm_std: [0.5, 0.5, 0.5]
+  val_norm_mean: [0.5, 0.5, 0.5]
+  val_norm_std: [0.5, 0.5, 0.5]
+
+  num_train_workers: 1
+  num_val_workers: 1
+  max_data_epochs: 40
+  target_epoch_size: 1500
+  hybrid_repeats: 1
+  context_length: 2
+  gather_pred_via_filesys: false
+
+  lr_scale: 0.2
+  lr_transformer: ${times:2.5e-4,${scratch.lr_scale}}
+  lr_vision_backbone: ${times:0,${scratch.lr_scale}}
+  lr_maskmem: ${times:2.5e-4,${scratch.lr_scale}}
+  lr_sam_mask_decoder: ${times:2.5e-4,${scratch.lr_scale}}
+  lr_sam_prompt_encoder: ${times:0,${scratch.lr_scale}}
+  lrd_vision_backbone: 0.9
+  wd: 0.1
+  scheduler_timescale: 100
+  scheduler_warmup: 100
+  scheduler_cooldown: 100
+
+  val_batch_size: 1
+  collate_fn_val:
+    _target_: sam3.train.data.collator.collate_fn_api
+    _partial_: true
+    repeats: ${scratch.hybrid_repeats}
+    dict_key: biomedseg_video
+    with_seg_masks: ${scratch.enable_segmentation}
+
+  gradient_accumulation_steps: 1
+  train_batch_size: 32
+  collate_fn:
+    _target_: sam3.train.data.collator.collate_fn_api
+    _partial_: true
+    repeats: ${scratch.hybrid_repeats}
+    dict_key: all
+    with_seg_masks: ${scratch.enable_segmentation}
+
+  mask_postprocessor_thresholded:
+    _target_: sam3.eval.postprocessors.PostProcessImage
+    max_dets_per_img: -1
+    iou_type: segm
+    use_original_ids: false
+    use_original_sizes_box: false
+    use_original_sizes_mask: true
+    convert_mask_to_rle: true
+    detection_threshold: 0.3
+    use_presence: ${scratch.use_presence_eval}
+
+trainer:
+  _target_: sam3.train.trainer.Trainer
+  skip_saving_ckpts: false
+  empty_gpu_mem_cache_after_eval: true
+  skip_first_val: true
+  max_epochs: 10
+  accelerator: cuda
+  seed_value: 123
+  val_epoch_freq: 1
+  mode: train_only
+  gradient_accumulation_steps: ${scratch.gradient_accumulation_steps}
+  vision_backbone_freeze_iter: 0
+
+  distributed:
+    backend: nccl
+    find_unused_parameters: true
+    gradient_as_bucket_view: true
+
+  loss:
+    all: ${biomedseg_video_train.loss}
+    default:
+      _target_: sam3.train.loss.sam3_loss.DummyLoss
+
+  data:
+    train:
+      _target_: sam3.train.data.torch_dataset.TorchDataset
+      dataset:
+        _target_: sam3.train.data.sam3_video_dataset.VideoGroundingDataset
+        limit_ids: ${biomedseg_video_train.num_videos}
+        num_stages_sample: 8
+        stage_stride_min: 1
+        stage_stride_max: 1
+        random_reverse_time_axis: false
+        min_positive_stages: 0
+        max_stage_resample_attempts: 30
+        require_first_stage_positive: false
+        transforms: ${biomedseg_video_train.train_transforms}
+        load_segmentation: ${scratch.enable_segmentation}
+        coco_json_loader:
+          _target_: sam3.train.data.coco_json_loaders.SAM3_VIDEO_API_FROM_JSON_NP_SINGLE_NP
+          _partial_: true
+          use_modality_prefix: true
+        max_ann_per_img: 100000
+        multiplier: 1
+        max_train_queries: 100000
+        max_val_queries: 50000
+        training: true
+        use_caching: false
+        img_folder: ${paths.biomedseg_root}
+        ann_file: ${paths.biomedseg_root}/annotations/train.coco.json
+
+      enable_distributed_sampler: true
+      shuffle: true
+      batch_size: ${scratch.train_batch_size}
+      num_workers: ${scratch.num_train_workers}
+      pin_memory: false
+      drop_last: true
+      collate_fn: ${scratch.collate_fn}
+
+    val:
+      _target_: sam3.train.data.torch_dataset.TorchDataset
+      dataset:
+        _target_: sam3.train.data.sam3_video_dataset.VideoGroundingDataset
+        limit_ids: ${biomedseg_video_train.val_num_videos}
+        num_stages_sample: 8
+        stage_stride_min: 1
+        stage_stride_max: 1
+        random_reverse_time_axis: false
+        min_positive_stages: 0
+        max_stage_resample_attempts: 30
+        require_first_stage_positive: false
+        load_segmentation: ${scratch.enable_segmentation}
+        coco_json_loader:
+          _target_: sam3.train.data.coco_json_loaders.SAM3_VIDEO_API_FROM_JSON_NP_SINGLE_NP
+          _partial_: true
+          use_modality_prefix: true
+        img_folder: ${paths.biomedseg_root}
+        ann_file: ${paths.biomedseg_root}/annotations/val.coco.json
+        transforms: ${biomedseg_video_train.val_transforms}
+        max_ann_per_img: 100000
+        multiplier: 1
+        training: false
+
+      shuffle: false
+      batch_size: ${scratch.val_batch_size}
+      num_workers: ${scratch.num_val_workers}
+      pin_memory: true
+      drop_last: false
+      collate_fn: ${scratch.collate_fn_val}
+
+  model:
+    _target_: sam3.model_builder.build_sam3_tracker_model
+    bpe_path: ${paths.bpe_path}
+    device: cpu
+    enable_segmentation: ${scratch.enable_segmentation}
+    freeze_prompt_encoder: true
+    img_size: ${scratch.resolution}
+    checkpoint_path: ${paths.base_tracker_checkpoint_path}
+    backbone_checkpoint_path: ${paths.backbone_checkpoint_path}
+    load_from_HF: false
+
+  meters:
+    val:
+      biomedseg_video:
+        pred_file:
+          _target_: sam3.eval.ytvis_eval.YTVISResultsWriter
+          dump_file: ${launcher.experiment_log_dir}/preds/${paths.dump_file_name}.json
+          postprocessor: ${scratch.vid_mask_postprocessor}
+          gather_pred_via_filesys: ${scratch.gather_pred_via_filesys}
+
+  optim:
+    amp:
+      enabled: true
+      amp_dtype: bfloat16
+
+    optimizer:
+      _target_: torch.optim.AdamW
+
+    gradient_clip:
+      _target_: sam3.train.optim.optimizer.GradientClipper
+      max_norm: 0.1
+      norm_type: 2
+
+    param_group_modifiers:
+      - _target_: sam3.train.optim.optimizer.layer_decay_param_modifier
+        _partial_: true
+        layer_decay_value: ${scratch.lrd_vision_backbone}
+        apply_to: backbone.vision_backbone.trunk
+        overrides:
+          - pattern: '*pos_embed*'
+            value: 1.0
+
+    options:
+      lr:
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_transformer}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_vision_backbone}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+          param_names:
+            - backbone.vision_backbone.*
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_maskmem}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+          param_names:
+            - maskmem_backbone.*
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_sam_mask_decoder}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+          param_names:
+            - sam_mask_decoder.*
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: ${scratch.lr_sam_prompt_encoder}
+            timescale: ${scratch.scheduler_timescale}
+            warmup_steps: ${scratch.scheduler_warmup}
+            cooldown_steps: ${scratch.scheduler_cooldown}
+          param_names:
+            - sam_prompt_encoder.*
+
+      weight_decay:
+        - scheduler:
+            _target_: fvcore.common.param_scheduler.ConstantParamScheduler
+            value: ${scratch.wd}
+        - scheduler:
+            _target_: fvcore.common.param_scheduler.ConstantParamScheduler
+            value: 0.0
+          param_names:
+            - '*bias*'
+          module_cls_names: ['torch.nn.LayerNorm']
+
+  checkpoint:
+    save_dir: ${launcher.experiment_log_dir}/checkpoints
+    save_freq: 1
+
+  logging:
+    tensorboard_writer:
+      _target_: sam3.train.utils.logger.make_tensorboard_logger
+      log_dir: ${launcher.experiment_log_dir}/tensorboard
+      flush_secs: 120
+      should_log: ${oc.env:SAM3_ENABLE_TENSORBOARD,0}
+    wandb_writer:
+      _target_: sam3.train.utils.logger.make_wandb_logger
+      project: ${oc.env:WANDB_PROJECT,drsam3}
+      name: ${oc.env:WANDB_RUN_NAME,drsam3_tracker}
+      group: ${oc.env:WANDB_GROUP,tracker}
+      mode: ${oc.env:WANDB_MODE,disabled}
+      dir: ${launcher.experiment_log_dir}/wandb
+      should_log: ${oc.env:SAM3_ENABLE_WANDB,0}
+    log_dir: ${launcher.experiment_log_dir}/logs/biomedseg_video_tracker
+    log_freq: 10
+
+launcher:
+  num_nodes: 1
+  gpus_per_node: 8
+  experiment_log_dir: ${paths.experiment_log_dir}
+  multiprocessing_context: forkserver
+
+submitit:
+  account: null
+  partition: null
+  qos: null
+  timeout_hour: 72
+  use_cluster: false
+  cpus_per_task: 10
+  port_range: [10000, 65000]
+  constraint: null

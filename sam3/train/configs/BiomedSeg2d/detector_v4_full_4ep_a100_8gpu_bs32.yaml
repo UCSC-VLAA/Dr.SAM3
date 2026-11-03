@@ -1,0 +1,13 @@
+# @package _global_
+
+defaults:
+  - detector_v4_full_4ep_a100_8gpu
+  - _self_
+
+paths:
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/detector}"
+
+scratch:
+
+  lr_scale: 0.28
+  train_batch_size: 32

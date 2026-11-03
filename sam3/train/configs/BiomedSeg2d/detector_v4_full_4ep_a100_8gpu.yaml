@@ -1,0 +1,21 @@
+# @package _global_
+
+defaults:
+  - detector_v4_a100_8gpu
+  - _self_
+
+paths:
+  experiment_log_dir: "${oc.env:SAM3_EXPERIMENT_LOG_DIR,./outputs/detector}"
+  bpe_path: ${oc.env:SAM3_BPE_PATH,drsam3/assets/bpe_simple_vocab_16e6.txt.gz}
+  checkpoint_path: ${oc.env:SAM3_CHECKPOINT_PATH,./checkpoints/sam3.pt}
+
+trainer:
+  max_epochs: 4
+  data:
+    train:
+
+      rfs_cache_path: "${paths.biomedseg_root}/annotations/rfs_cache_detector_v4_full_t0p01_volume_kcap_scale_fill_v1.pkl"
+  model:
+    bpe_path: ${paths.bpe_path}
+    checkpoint_path: ${paths.checkpoint_path}
+    load_from_HF: false

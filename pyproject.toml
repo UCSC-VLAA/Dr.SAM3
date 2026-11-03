@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "drsam3"
+version = "0.1.0"
+description = "Dr.SAM3: text-prompted 3D medical segmentation with SAM3"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "LicenseRef-SAM-License"
+license-files = ["LICENSE", "licenses/*.txt", "THIRD_PARTY_NOTICES.md"]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "Pillow>=9.5",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+reports = ["matplotlib>=3.6"]
+
+[project.scripts]
+drsam3-preflight = "drsam3.preflight:main"
+drsam3-bootstrap = "drsam3.bootstrap:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["drsam3*", "sam3*", "scripts", "scripts.cvpr_3d_eval*", "scripts.analysis*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+drsam3 = ["assets/*.txt.gz"]
+sam3 = ["train/configs/**/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
