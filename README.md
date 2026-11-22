@@ -18,7 +18,9 @@ Fine-tuning on MedSegFM, the public training data of the CVPR 2025 BiomedSegFM c
 two models:
 
 - **Dr.SAM3-D**: the fine-tuned detector, applied slice by slice.
-- **Dr.SAM3-T**: the detector plus a fine-tuned tracker that propagates masks through adjacent slices.
+- **Dr.SAM3-T**: the detector plus a fine-tuned tracker that propagates masks through adjacent slices,
+  with cross-view label voting: voxels claimed by several prompts are re-decided by coronal and
+  sagittal passes of the same model.
 
 The recipe combines modality-prefixed prompts and modality-balanced sampling, volume-level repeat
 factor sampling for rare classes, density-triggered patch splitting, and tracker training on ordered
@@ -77,9 +79,13 @@ python scripts/predict.py --backend tracker --image ct.nii.gz --modality CT \
 ```
 
 The output is a label map on the input grid in which value *i* is the *i*-th prompt. Classes are
-predicted separately and overlapping voxels go to the most confident class.
+predicted separately and overlapping voxels go to the most confident class. For CT, MR and PET,
+Dr.SAM3-T then re-decides the voxels claimed by several prompts with cross-view label voting: two
+extra passes along the coronal and sagittal axes each cast one vote, and ties follow the axial
+confidence (`--no-voting` keeps the axial pass only, about a third of the compute).
 
-- `--modality`: `CT`, `MR`, `PET`, `US` or `Microscopy`; it is added to every prompt (e.g. `CT liver`).
+- `--modality`: `CT`, `MR`, `PET`, `US` or `Microscopy`; it is added to every prompt (e.g. `CT liver`;
+  `--no-modality-prefix` passes the prompts unchanged).
 - Prompts work best with the class names the models were trained on (257 classes, listed in
   `CVPR25_TextSegFMData_with_class.json` of the dataset), e.g. `liver`, `left kidney`, `lesions`.
 - Intensities: MedSegFM images are stored in [0, 255]. For raw CT in Hounsfield units, add a window,
@@ -89,8 +95,8 @@ predicted separately and overlapping voxels go to the most confident class.
 - `--instance` with a single prompt (e.g. `--prompts lesions --instance`) gives every connected
   component its own value instead.
 - `--input-dir`/`--output-dir` process a folder of `.npz` cases instead (`imgs` (Z, H, W),
-  `text_prompts_json` such as `{"1": "liver", "instance_label": 0}`, modality in the file name such
-  as `CT_case001.npz`); see `python scripts/predict.py --help`.
+  `text_prompts_json` such as `{"1": "liver", "instance_label": 0}`, `spacing` as (z, y, x), modality
+  in the file name such as `CT_case001.npz`); see `python scripts/predict.py --help`.
 
 Dr.SAM3-D needs about 14 GB of GPU memory at the default batch of 8 slices (`--batch-size` lowers
 it); Dr.SAM3-T needs about 7 GB.
@@ -125,20 +131,24 @@ done; wait
 Every official per-case prompt is run, including classes absent from a given volume; the reference
 is used only for scoring. Semantic volumes report DSC and NSD (2 mm), instance volumes report F1 and
 DSC-TP (Hungarian matching at IoU >= 0.5 on 3D connected components), following the official
-evaluator; `summarize.py` prints volume means per modality (2,143 scored volumes in total). Each run
-needs a new or empty output directory. A full Dr.SAM3-D run takes under an hour on 8 GPUs;
-Dr.SAM3-T takes several hours.
+evaluator; `summarize.py` prints volume means per modality (2,143 scored volumes in total).
+Dr.SAM3-T applies cross-view label voting to semantic CT and MR volumes and also reports the
+axial-only values (`VOTING=0` skips voting). Each run needs a new or empty output directory. A full
+Dr.SAM3-D run takes under an hour on 8 GPUs; Dr.SAM3-T takes several hours, and voting roughly
+triples the CT and MR time.
 
 See [docs/evaluation.md](docs/evaluation.md) for the assembly rule, output files, the
 submission-format predictor and the latency benchmark.
 
 ## External benchmarks
 
-The paper evaluates frozen models on RAOS-Real (CT), LiQA (MR), CETUS (3D ultrasound) and
-QUADRA_HC (PET). These datasets are not redistributed here; obtain them from their providers.
-`scripts/data_prep/prepare_<dataset>_3d_eval.py` converts a dataset from an explicit case manifest,
+The paper evaluates frozen models on RAOS-Real (CT, 93 cases that are not WORD scans), LiQA (MR)
+and QUADRA-HC (PET). These datasets are not redistributed here; obtain them from their providers.
+`scripts/data_prep/prepare_<dataset>_3d_eval.py` converts a dataset from an explicit case manifest
+(including the paper's intensity conversion, e.g. the W400/L40 CT window),
 `scripts/run_model_suite.py` runs Dr.SAM3-D/T on it and `scripts/analysis/score_external.py`
-scores predictions from any method. See [docs/external_benchmarks.md](docs/external_benchmarks.md).
+scores predictions from any method, per case and per class. See
+[docs/external_benchmarks.md](docs/external_benchmarks.md).
 
 ## Training
 
@@ -160,7 +170,7 @@ how to train on a new dataset.
 ## Repository layout
 
 ```text
-drsam3/                 assembly, metrics, inference adapters, external-benchmark tools
+drsam3/                 assembly, cross-view label voting, metrics, inference adapters, external-benchmark tools
 sam3/                   SAM3 model and training code with the Dr.SAM3 changes
   train/configs/BiomedSeg2d/   detector and tracker training configs
 scripts/
@@ -173,7 +183,7 @@ scripts/
   analysis/             external scoring, paired bootstrap, qualitative figures
   bench/                inference latency benchmark
 launchers/              shell entry points for evaluation and training
-configs/external/       model configuration example for the external-benchmark suite
+configs/external/       model configuration example and the RAOS-Real case list for the external benchmarks
 tests/                  CPU unit tests
 ```
 
