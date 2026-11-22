@@ -25,6 +25,10 @@ fi
 if [[ "${SAVE_PREDICTIONS:-0}" == "1" ]]; then
   EXTRA_ARGS+=(--save_predictions)
 fi
+# Cross-view label voting on semantic CT/MR/PET volumes (the paper's Dr.SAM3-T); VOTING=0 for the axial pass only.
+if [[ "${VOTING:-1}" == "0" ]]; then
+  EXTRA_ARGS+=(--no-voting)
+fi
 
 python scripts/cvpr_3d_eval/eval.py \
   --exp_name "$OUTPUT_DIR" \

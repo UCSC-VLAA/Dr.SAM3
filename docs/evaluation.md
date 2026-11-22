@@ -18,6 +18,7 @@ variables:
 | `ASSEMBLY_MODE` | `confidence` | `overwrite` gives the label-order baseline |
 | `BATCH_SIZE` | `8` | detector slices per batch (halved automatically after a CUDA OOM) |
 | `SAVE_PREDICTIONS` | `0` | tracker only: `1` also saves per-prompt masks, confidence maps and assembled label maps |
+| `VOTING` | `1` | tracker only: `0` skips cross-view label voting (axial pass only) |
 | `GT_PRESENT_ONLY` | `0` | `1` prompts only classes present in the reference (uses the GT; analysis only) |
 
 Extra arguments after the variables are passed to the Python script (e.g. `--case_type semantic`).
@@ -57,21 +58,47 @@ highest confidence; exact ties go to the smaller label ID.
 
 `ASSEMBLY_MODE=overwrite` paints classes in label order instead (the largest label ID wins).
 
+### Cross-view label voting (Dr.SAM3-T)
+
+Dr.SAM3-T propagates one mask per prompt, so several semantic prompts can claim the same voxel.
+On semantic CT, MR and PET volumes, the reported Dr.SAM3-T label map re-decides only those voxels
+(`drsam3/voting.py`):
+
+1. The axial pass is run as above and its per-prompt masks and confidences are kept.
+2. If any voxel is claimed by two or more prompts, the volume is also segmented along the coronal
+   and the sagittal axis with the same weights and prompts. For these passes the volume is
+   resampled to an isotropic grid (the finest voxel spacing, coarsened if needed so that the
+   longest side has at most 320 voxels; linear interpolation), every frame is zero-padded to a
+   square, and the masks and confidences are mapped back to the original grid by nearest
+   neighbour. Each pass is assembled by confidence into one label map.
+3. At a voxel claimed by several axial prompts, each of the two off-axis label maps casts one vote;
+   the claimant with the most votes wins, ties go to the higher axial confidence (then the smaller
+   label ID). All other voxels keep the axial label.
+
+No reference labels and no tuned threshold are involved. Voting is not applied to ultrasound
+(mostly 2D+t sequences in the validation set) or to instance volumes, and needs confidence
+assembly. The three passes take about 2.8 times the compute of the axial pass alone; the coronal
+and sagittal passes are skipped when no voxel is claimed twice. `volume_3d_results.csv` then
+reports the voted label map in `vol_dsc`/`vol_nsd` and the axial-only values in
+`vol_dsc_axial`/`vol_nsd_axial`; `VOTING=0` (or `--no-voting`) runs the axial pass only.
+
 ### Output files
 
 | File | Content |
 | --- | --- |
-| `volume_3d_results.csv` | one row per volume: `vol_dsc`, `vol_nsd` (semantic) or `vol_f1`, `vol_dsc_tp` (instance) |
+| `volume_3d_results.csv` | one row per volume: `vol_dsc`, `vol_nsd` (semantic) or `vol_f1`, `vol_dsc_tp` (instance); tracker: also `vol_dsc_axial`, `vol_nsd_axial` and the voting voxel counts |
 | `modality_3d_volume_scores.csv` | volume means per modality |
 | `detailed_3d_results.csv` | tracker only: per-prompt diagnostics (binary Dice, voxel counts, `gt_present`) |
 | `modality_3d_scores.csv`, `overall_3d_dice_summary.csv`, `text_prompt_3d_dice_scores.csv` | tracker only: per-prompt diagnostics, not the reported metrics |
-| `assembly_protocol.json` | tracker only: assembly mode, score policy and prompt protocol |
+| `assembly_protocol.json` | tracker only: assembly mode, score policy, prompt protocol and voting settings |
 | `failed_cases.csv` | volumes that ran out of GPU memory (the run exits with status 3) |
 
 With `SAVE_PREDICTIONS=1` the tracker evaluation also writes `assembled_predictions/<case>.npz`
-and, per semantic case, the per-class masks with their confidence maps and a `manifest.json`.
+(after voting), `view_predictions/<case>.npz` (the coronal and sagittal label maps, when voting ran)
+and, per semantic case, the axial per-class masks with their confidence maps and a `manifest.json`.
 `scripts/analysis/reassemble_scores.py --manifest <case>/manifest.json --assembly overwrite
---output <file>.npz` re-assembles such a case under another rule without re-running the model.
+--output <file>.npz` re-assembles such a case under another rule without re-running the model
+(axial pass only).
 
 ## Submission-format prediction
 
@@ -107,7 +134,8 @@ The inputs are prepared `.npz` cases as for `scripts/predict.py --input-dir` (`i
 Each measurement covers one case from reading the input to writing the prediction; model loading
 and warm-up runs are excluded. Use `--backend tracker --tracker-checkpoint
 checkpoints/drsam3_tracker.pt` (with `SAM3_CHECKPOINT_PATH` set) for Dr.SAM3-T, one visible GPU,
-and the same cases for every model. `--dry-run` validates the inputs without loading a model.
+and the same cases for every model. The tracker timing covers the axial pass; cross-view label
+voting adds the coronal and sagittal passes, which can run in parallel on other GPUs. `--dry-run` validates the inputs without loading a model.
 
 ## Paired bootstrap
 

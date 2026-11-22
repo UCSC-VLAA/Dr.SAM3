@@ -28,6 +28,7 @@ from tqdm import trange
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from drsam3.assembly import SCORE_POLICY, SemanticAssembler, publish_score_manifest, save_scored_mask
+from drsam3.voting import DEFAULT_CAP, AxialClaims, segment_views, vote, voting_applies
 from drsam3.io import prediction_dtype
 from scripts.cvpr_3d_eval.dataloader import CVPR3DDataLoader
 from scripts.cvpr_3d_eval.pipeline import CVPR3DImagePipeline
@@ -396,7 +397,19 @@ def evaluate(
     shard_id: int = 0,
     num_shards: int = 1,
     assembly_mode: str = "confidence",
+    voting: bool = True,
+    voting_cap: int = DEFAULT_CAP,
+    spacing_order: str = "xyz",
 ):
+    """voting: cross-view label voting on semantic CT/MR/PET volumes (drsam3.voting); the per-volume
+    metrics are then those of the voted label map, and the axial-only values are kept in *_axial columns.
+    Voting needs confidence assembly and is skipped with assembly_mode="overwrite".
+    spacing_order: order of the stored spacing values; MedSegFM NPZs store (x, y, z) for (Z, Y, X) arrays."""
+    if voting and assembly_mode != "confidence":
+        print("[eval] cross-view label voting builds on confidence assembly; disabled for label-order assembly")
+        voting = False
+    if spacing_order not in ("xyz", "zyx"):
+        raise ValueError("spacing_order must be xyz or zyx")
     save_dir = exp_name if exp_name else "."
     if Path(save_dir).exists() and any(Path(save_dir).iterdir()):
         raise FileExistsError("Evaluation output directory must be empty")
@@ -408,6 +421,8 @@ def evaluate(
         "assembly_mode": assembly_mode, "score_policy": SCORE_POLICY,
         "tie_break": "lowest_positive_class_id",
         "gt_present_only": getattr(loader, "gt_present_only", False),
+        "cross_view_label_voting": {"enabled": bool(voting), "modalities": "CT, MR, PET (semantic volumes)",
+                                    "cap": voting_cap, "spacing_order": spacing_order} if voting else {"enabled": False},
     }, indent=2) + "\n")
     qualitative_root = os.path.join(save_dir, "qualitative")
     os.makedirs(qualitative_root, exist_ok=True)
@@ -460,6 +475,9 @@ def evaluate(
 
         pending_paint = []
         semantic_assembly = None
+        # Cross-view label voting: axial per-prompt masks kept sparsely, off-axis passes after the axial pass.
+        claims = AxialClaims(volume.shape) if voting and int(instance_label) == 0 and voting_applies(modality) else None
+        view_prompts = []
         score_records = []
         assembled_class_ids = []
         volume_shape = volume.shape
@@ -518,6 +536,9 @@ def evaluate(
                 if semantic_assembly is None:
                     semantic_assembly = SemanticAssembler(pred_mask.shape, assembly_mode)
                 semantic_assembly.add(lid_int, pred_mask, output.get("scores"))
+                if claims is not None:
+                    claims.add(lid_int, pred_mask, output["scores"])
+                    view_prompts.append((lid_int, text_prompt))
 
             if lid_int is not None:
                 pending_paint.append((lid_int, pred_labels.copy() if int(instance_label) == 1 else None))
@@ -612,11 +633,40 @@ def evaluate(
                 if semantic_assembly is not None:
                     assembled_seg = semantic_assembly.segmentation
 
+        axial_seg, views, vote_info = None, None, {"voting": "off", "multi_claimed_voxels": "", "voting_changed_voxels": ""}
+        if claims is not None and assembled_seg is not None and semantic_assembly is not None:
+            vote_info = {"voting": "on", "multi_claimed_voxels": claims.multi_claimed(), "voting_changed_voxels": 0}
+            if vote_info["multi_claimed_voxels"]:  # otherwise voting cannot change the label map
+                sp = np.asarray(spacing, dtype=float).reshape(-1)
+                try:
+                    views = segment_views(pipeline, volume, sp[::-1] if spacing_order == "xyz" else sp,
+                                          view_prompts, cap=voting_cap)
+                except torch.cuda.OutOfMemoryError:
+                    torch.cuda.empty_cache()
+                    failed_cases.append({"sample_id": subject_id, "modality": modality, "ann_idx": "",
+                                         "text_prompt": "cross-view label voting", "error": "CUDA OOM"})
+                    del detailed_rows[snapshot[0]:]
+                    for d, lengths in zip(per_ann_lists, snapshot[1]):
+                        for key in list(d):
+                            del d[key][lengths.get(key, 0):]
+                    print(f"  [eval] {subject_id} incomplete (CUDA OOM in voting); excluded from all metrics", flush=True)
+                    del pending_paint, item_dict, volume, annotations, claims
+                    gc.collect()
+                    continue
+                axial_seg = assembled_seg
+                assembled_seg, vote_info["voting_changed_voxels"] = vote(claims, views["coronal"], views["sagittal"])
+        del claims
+
         if save_predictions and assembled_seg is not None:
             assembled_dir = Path(save_dir, "assembled_predictions")
             assembled_dir.mkdir(exist_ok=True)
             np.savez_compressed(assembled_dir / f"{_sanitize_filename(subject_id)}.npz",
                                 segs=assembled_seg.astype(prediction_dtype(assembled_seg)))
+            if views is not None:  # off-axis label maps, so that voting can be redone from the saved predictions
+                view_dir = Path(save_dir, "view_predictions")
+                view_dir.mkdir(exist_ok=True)
+                np.savez_compressed(view_dir / f"{_sanitize_filename(subject_id)}.npz",
+                                    **{axis: seg.astype(prediction_dtype(seg)) for axis, seg in views.items()})
             if score_records:
                 manifest_path = Path(prediction_path).parent / "manifest.json"
                 publish_score_manifest(manifest_path.parent, {"schema_version": 1, "case_id": subject_id,
@@ -643,6 +693,15 @@ def evaluate(
                     modality_vol_f1[modality].append(v_f1)
                 if not math.isnan(v_dsc_tp):
                     modality_vol_dsc_tp[modality].append(v_dsc_tp)
+            a_dsc, a_nsd = v_dsc, v_nsd
+            if axial_seg is not None and vote_info["voting_changed_voxels"]:
+                try:
+                    a_dsc, a_nsd, _, _ = compute_volume_metrics(
+                        raw_masks, axial_seg, instance_label, volume_metric_class_ids, spacing,
+                    )
+                except Exception as e:
+                    print(f"  [eval] axial volume metric failed for {subject_id}: {e!r}")
+                    a_dsc = a_nsd = float("nan")
             volume_rows.append({
                 "sample_id": subject_id,
                 "modality": modality,
@@ -652,10 +711,14 @@ def evaluate(
                 "vol_nsd": "" if math.isnan(v_nsd) else f"{v_nsd:.6f}",
                 "vol_f1": "" if math.isnan(v_f1) else f"{v_f1:.6f}",
                 "vol_dsc_tp": "" if math.isnan(v_dsc_tp) else f"{v_dsc_tp:.6f}",
+                **({"vol_dsc_axial": "" if math.isnan(a_dsc) else f"{a_dsc:.6f}",
+                    "vol_nsd_axial": "" if math.isnan(a_nsd) else f"{a_nsd:.6f}"}
+                   if vote_info["voting"] == "on" else {"vol_dsc_axial": "", "vol_nsd_axial": ""}),
+                **vote_info,
                 "shard_id": shard_id,
                 "num_shards": num_shards,
             })
-        del assembled_seg
+        del assembled_seg, axial_seg, views
         del pending_paint
         del item_dict
         del volume
@@ -764,6 +827,7 @@ def evaluate(
                 fieldnames=[
                     "sample_id", "modality", "instance_label", "n_class_ids",
                     "vol_dsc", "vol_nsd", "vol_f1", "vol_dsc_tp",
+                    "vol_dsc_axial", "vol_nsd_axial", "voting", "multi_claimed_voxels", "voting_changed_voxels",
                     "shard_id", "num_shards",
                 ],
             )
@@ -869,6 +933,12 @@ if __name__ == "__main__":
         default=str(data_root / "CVPR25_TextSegFMData_with_class.json"),
     )
     parser.add_argument("--cuda_visible_devices", type=str, default=None)
+    parser.add_argument("--voting", action=argparse.BooleanOptionalAction, default=True,
+                        help="Cross-view label voting on semantic CT/MR/PET volumes (default on; --no-voting: axial only)")
+    parser.add_argument("--voting_cap", type=int, default=DEFAULT_CAP,
+                        help="Longest side of the isotropic grid of the coronal and sagittal passes")
+    parser.add_argument("--spacing_order", choices=("xyz", "zyx"), default="xyz",
+                        help="Order of the NPZ spacing values (MedSegFM: xyz)")
     parser.add_argument(
         "--disable_quadrant_split",
         action="store_true",
@@ -913,6 +983,9 @@ if __name__ == "__main__":
         shard_id=args.shard_id,
         num_shards=args.num_shards,
         assembly_mode=args.assembly_mode,
+        voting=args.voting,
+        voting_cap=args.voting_cap,
+        spacing_order=args.spacing_order,
     )
     if failed:
         sys.exit(3)  # outputs are written; nonzero marks the shard as incomplete

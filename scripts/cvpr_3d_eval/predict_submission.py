@@ -425,13 +425,14 @@ def prompt_entries(text_prompts):
 
 
 def predict_case(pipeline, input_path, output_path, json_data, prompt_lookup, text_prompt_lookup,
-                 assembly_mode="confidence", score_dir=None, allow_pickle=False):
+                 assembly_mode="confidence", score_dir=None, allow_pickle=False, modality_prefix=True):
     if Path(output_path).exists():
         raise FileExistsError("Prediction already exists; choose a new output path")
     # Canonicalize the raw NPZ prompts against the JSON first, then add the modality prefix once.
     volume, prompts, _ = load_prediction_input(input_path, allow_pickle=allow_pickle, prefix=False)
     prompts = canonicalize_prompts(prompts, json_data, prompt_lookup, text_prompt_lookup, input_path)
-    prompts = apply_modality_prefix(prompts, input_path)
+    if modality_prefix:
+        prompts = apply_modality_prefix(prompts, input_path)
     instance_label = int(prompts.get("instance_label", 0))
     entries = prompt_entries(prompts)
     assembly = SemanticAssembler(volume.shape, assembly_mode) if instance_label == 0 else None

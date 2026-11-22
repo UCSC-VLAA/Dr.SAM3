@@ -8,6 +8,10 @@ One NIfTI volume:
 
 writes a label map with value i for the i-th prompt (or, with --instance and a single
 prompt, one value per connected component), on the same grid and affine as the input.
+With --backend tracker (Dr.SAM3-T), voxels claimed by several prompts of a CT, MR or PET
+volume are re-decided by cross-view label voting: two extra passes along the coronal and
+sagittal axes (the three passes take about 2.8 times the axial compute; --no-voting runs
+the axial pass only).
 The volume is reoriented to the closest canonical (RAS) orientation, as the MedSegFM
 data were, and sliced along its superior-inferior axis; the result is mapped back to
 the input orientation. MedSegFM images have intensities in [0, 255]; for raw CT in
@@ -20,7 +24,8 @@ A directory of prepared cases (--input-dir/--output-dir): every ``*.npz`` file h
     text_prompts_json  JSON string such as {"1": "liver", "2": "spleen", "instance_label": 0}
 
 and its modality is taken from the file name (e.g. ``CT_case001.npz``). Each output
-``*.npz`` holds ``segs`` with the prompt IDs.
+``*.npz`` holds ``segs`` with the prompt IDs. The spacing is read as (z, y, x), the order
+written by scripts/data_prep; MedSegFM NPZs store (x, y, z) (--spacing-order xyz).
 """
 
 import argparse
@@ -83,8 +88,9 @@ def predict_nifti(args, run):
     else:
         found = set(np.unique(labels).tolist())
         print(f"Wrote {args.output}")
+        word = f"{args.modality} " if getattr(args, "modality_prefix", True) else ""
         for i, text in enumerate(args.prompts, start=1):
-            print(f"  {i}: {args.modality} {text}" + ("" if i in found else "  (not found)"))
+            print(f"  {i}: {word}{text}" + ("" if i in found else "  (not found)"))
 
 
 def main():
@@ -111,6 +117,12 @@ def main():
                         help="Base SAM3 weights (tracker backend only)")
     parser.add_argument("--batch-size", type=int, default=8, help="Detector slices per batch")
     parser.add_argument("--assembly-mode", choices=("confidence", "overwrite"), default="confidence")
+    parser.add_argument("--no-voting", dest="voting", action="store_false",
+                        help="Tracker only: skip cross-view label voting (axial pass only)")
+    parser.add_argument("--no-modality-prefix", dest="modality_prefix", action="store_false",
+                        help="Pass the prompts without the modality word (e.g. 'liver' instead of 'CT liver')")
+    parser.add_argument("--spacing-order", choices=("zyx", "xyz"), default="zyx",
+                        help="Order of the spacing stored in --input-dir NPZs (MedSegFM: xyz)")
     args = parser.parse_args()
 
     tracker = args.backend == "tracker"
@@ -126,6 +138,8 @@ def main():
             tracker_checkpoint=args.tracker_checkpoint if tracker else None,
             batch_size=args.batch_size, assembly_mode=args.assembly_mode,
             base_checkpoint=args.sam3_checkpoint if tracker else None,
+            voting=tracker and args.voting and args.assembly_mode == "confidence",
+            modality_prefix=args.modality_prefix, spacing_order=args.spacing_order,
         )
 
     if args.image:

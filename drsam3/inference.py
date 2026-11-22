@@ -12,7 +12,8 @@ import numpy as np
 from scipy.ndimage import generate_binary_structure, label
 
 from .assembly import SCORE_POLICY, SemanticAssembler, as_numpy, publish_score_manifest, reserve_score_directory, save_scored_mask
-from .io import load_prediction_input, prediction_dtype
+from .io import infer_modality, load_prediction_input, prediction_dtype
+from .voting import DEFAULT_CAP, AxialClaims, segment_views, vote, voting_applies
 
 
 def _build_backend(backend, detector_checkpoint, tracker_checkpoint, img_size, threshold, batch_size,
@@ -37,9 +38,13 @@ def _build_backend(backend, detector_checkpoint, tracker_checkpoint, img_size, t
         tracker_checkpoint_path=tracker_checkpoint, load_from_hf=False, img_size=img_size)
 
 
-def _tracker_prediction(pipeline, volume, prompts, assembly_mode, score_dir=None, case_id="case"):
+def _tracker_prediction(pipeline, volume, prompts, assembly_mode, score_dir=None, case_id="case",
+                        spacing_zyx=None, voting=False, voting_cap=DEFAULT_CAP):
+    """voting: cross-view label voting for semantic volumes (needs spacing_zyx); see drsam3.voting."""
     instance = int(prompts.get("instance_label", 0)) == 1
     assembly = None if instance else SemanticAssembler(volume.shape, assembly_mode)
+    claims = AxialClaims(volume.shape) if voting and not instance else None
+    view_prompts = []
     instances = np.zeros(volume.shape, dtype=np.int32) if instance else None
     score_case = reserve_score_directory(score_dir, case_id) if score_dir is not None and not instance else None
     offset, records = 0, []
@@ -62,6 +67,9 @@ def _tracker_prediction(pipeline, volume, prompts, assembly_mode, score_dir=None
         else:
             scores = output.get("scores")
             assembly.add(int(key), masks > 0, scores)
+            if claims is not None:
+                claims.add(int(key), masks > 0, scores)
+                view_prompts.append((int(key), text))
             if score_dir is not None:
                 path = score_case / f"label_{key}.npz"
                 digest = save_scored_mask(path, masks > 0, scores, int(key))
@@ -71,7 +79,12 @@ def _tracker_prediction(pipeline, volume, prompts, assembly_mode, score_dir=None
                     "score_policy": SCORE_POLICY, "assembly_mode": assembly_mode, "records": records,
                     "labels": sorted(int(key) for key in prompts if key not in ("background", "instance_label"))}
         publish_score_manifest(score_case, manifest)
-    return instances if instance else assembly.segmentation
+    if instance:
+        return instances
+    if claims is not None and claims.multi_claimed():  # otherwise voting cannot change the label map
+        views = segment_views(pipeline, volume, spacing_zyx, view_prompts, cap=voting_cap)
+        return vote(claims, views["coronal"], views["sagittal"])[0]
+    return assembly.segmentation
 
 
 def _label_detector_instances(input_path, output_path):
@@ -90,11 +103,28 @@ def _label_detector_instances(input_path, output_path):
 
 def predict_directory(backend, input_dir, output_dir, detector_checkpoint=None, tracker_checkpoint=None,
                       img_size=504, threshold=0.5, batch_size=8, assembly_mode="confidence", score_dir=None,
-                      base_checkpoint=None):
-    """base_checkpoint: base SAM3 weights for the tracker backend (default: $SAM3_CHECKPOINT_PATH)."""
+                      base_checkpoint=None, voting=None, voting_cap=DEFAULT_CAP, modality_prefix=True,
+                      spacing_order="zyx"):
+    """base_checkpoint: base SAM3 weights for the tracker backend (default: $SAM3_CHECKPOINT_PATH).
+
+    voting: cross-view label voting of Dr.SAM3-T on semantic CT, MR and PET cases; None = on for the
+    tracker (the paper's Dr.SAM3-T), off for the detector, which does not use it.
+    modality_prefix: prepend the modality word (``CT liver``); False passes the prompts unchanged.
+    spacing_order: order of the NPZ ``spacing`` values; the converters in scripts/data_prep and
+    scripts/predict.py write ``zyx``, MedSegFM/challenge NPZs store ``xyz``.
+    """
     base_checkpoint = base_checkpoint or os.environ.get("SAM3_CHECKPOINT_PATH")
     if backend not in ("detector", "tracker"):
         raise ValueError("Backend must be detector or tracker")
+    voting = backend == "tracker" if voting is None else voting
+    if not isinstance(voting, bool) or (voting and backend != "tracker"):
+        raise ValueError("Cross-view label voting is a tracker option (voting: true, false or null)")
+    if voting and assembly_mode != "confidence":
+        raise ValueError("Cross-view label voting builds on confidence assembly")
+    if spacing_order not in ("zyx", "xyz") or not isinstance(voting_cap, int) or voting_cap <= 0:
+        raise ValueError("Invalid spacing_order or voting_cap")
+    if not isinstance(modality_prefix, bool):
+        raise ValueError("modality_prefix must be true or false")
     if assembly_mode not in ("confidence", "overwrite") or img_size <= 0 or batch_size <= 0 or not 0 <= threshold <= 1:
         raise ValueError("Invalid inference settings")
     for role, checkpoint in (("detector", detector_checkpoint), ("tracker", tracker_checkpoint)):
@@ -116,10 +146,14 @@ def predict_directory(backend, input_dir, output_dir, detector_checkpoint=None, 
         if backend == "detector":
             from scripts.cvpr_3d_eval.predict_submission import predict_case
 
-            predict_case(pipeline, path, output_dir / path.name, {}, {}, {}, assembly_mode, score_dir)
+            predict_case(pipeline, path, output_dir / path.name, {}, {}, {}, assembly_mode, score_dir,
+                         modality_prefix=modality_prefix)
             _label_detector_instances(path, output_dir / path.name)
         else:
-            volume, prompts, _ = load_prediction_input(path)
-            segmentation = _tracker_prediction(pipeline, volume, prompts, assembly_mode, score_dir, path.stem)
+            volume, prompts, spacing = load_prediction_input(path, prefix=modality_prefix)
+            spacing_zyx = spacing[::-1] if spacing_order == "xyz" else spacing
+            use_voting = voting and voting_applies(infer_modality(path))
+            segmentation = _tracker_prediction(pipeline, volume, prompts, assembly_mode, score_dir, path.stem,
+                                               spacing_zyx, use_voting, voting_cap)
             np.savez_compressed(output_dir / path.name, segs=segmentation.astype(prediction_dtype(segmentation)))
     return len(inputs)

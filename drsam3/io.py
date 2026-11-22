@@ -43,17 +43,24 @@ def load_prediction_input(path, *, allow_pickle=False, prefix=True):
     return volume, (modality_prefixed_prompts(prompts, path) if prefix else prompts), spacing
 
 
-def modality_prefixed_prompts(prompts, path):
-    """Use the same modality prefix for detector and tracker text-only inference."""
-    names = {"ct": "CT", "mr": "MR", "mri": "MR", "pet": "PET",
-             "us": "ultrasound", "ultrasound": "ultrasound", "microscopy": "microscopy"}
+MODALITY_WORDS = {"ct": "CT", "mr": "MR", "mri": "MR", "pet": "PET",
+                  "us": "ultrasound", "ultrasound": "ultrasound", "microscopy": "microscopy"}
+
+
+def infer_modality(path):
+    """Modality word of a prepared case: file-name prefix (``CT_case.npz``), else the nearest folder name."""
     path = Path(path)
-    modality = names.get(path.stem.split("_", 1)[0].lower())
+    modality = MODALITY_WORDS.get(path.stem.split("_", 1)[0].lower())
     if modality is None:
         for part in reversed(path.parent.parts):
-            if part.lower() in names:
-                modality = names[part.lower()]
-                break
+            if part.lower() in MODALITY_WORDS:
+                return MODALITY_WORDS[part.lower()]
+    return modality
+
+
+def modality_prefixed_prompts(prompts, path):
+    """Use the same modality prefix for detector and tracker text-only inference."""
+    modality = infer_modality(path)
     if modality is None:
         return prompts
 
