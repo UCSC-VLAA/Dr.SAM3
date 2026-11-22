@@ -1,18 +1,20 @@
 <div align="center">
 
-# Dr. SAM3: Adapting SAM3 for Generalizable Text-Prompted 3D Medical Segmentation
+# Dr. SAM3: Towards Generalizable Text-Prompted 3D Medical Segmentation
 
 ![Paper](https://img.shields.io/badge/Paper-coming%20soon-b31b1b?logo=arxiv&logoColor=white)
+[![Project page](https://img.shields.io/badge/Project-page-0d9488)](https://ucsc-vlaa.github.io/Dr.SAM3)
 [![Model weights](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Model%20weights-ffc107)](https://huggingface.co/UCSC-VLAA/Dr.SAM3)
 [![License](https://img.shields.io/badge/License-SAM-blue)](LICENSE)
 
 </div>
 
-<p align="center"><img src="assets/teaser.png" width="95%" alt="Dr. SAM3 overview"></p>
+<p align="center"><img src="assets/teaser.png" width="95%" alt="Dr. SAM3 on external CT and PET scans and on MedSegFM validation volumes"></p>
 
 Dr. SAM3 adapts [SAM3](https://github.com/facebookresearch/sam3) to text-prompted 3D medical
-segmentation without changing its detector-tracker architecture. Given a volume and a class name
-such as `CT liver tumor`, it segments the target across CT, MR, ultrasound, PET and microscopy.
+segmentation by changing only its training and inference, not its detector-tracker architecture.
+Given a volume and a class name such as `CT liver tumor`, it segments the target across CT, MR,
+ultrasound, PET and microscopy.
 Fine-tuning on MedSegFM, the public training data of the CVPR 2025 BiomedSegFM challenge
 ([CVPR-BiomedSegFM](https://huggingface.co/datasets/junma/CVPR-BiomedSegFM) on Hugging Face), gives
 two models:
@@ -22,9 +24,11 @@ two models:
   with cross-view label voting: voxels claimed by several prompts are re-decided by coronal and
   sagittal passes of the same model.
 
-The recipe combines modality-prefixed prompts and modality-balanced sampling, volume-level repeat
-factor sampling for rare classes, density-triggered patch splitting, and tracker training on ordered
-adjacent slices.
+Detector training rebalances the data with modality-balanced volume caps, density-triggered patch
+splitting, modality-prefixed prompts, volume-level repeat factor sampling for rare classes and a
+ratio-triggered negative-slice cap. Tracker training uses clips of adjacent slices that run from the
+center of a volume outward, with masked padding for short clips. See the
+[project page](https://ucsc-vlaa.github.io/Dr.SAM3) for an overview and results.
 
 ## Installation
 
