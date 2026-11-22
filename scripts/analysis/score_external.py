@@ -6,6 +6,11 @@ nothing is resampled and missing predictions are reported, not filled in.
 QUADRA's automatic (CT MOOSE) references are identified in every report.
 For instance rows, dice/nsd pool all foreground (labels > 0); these columns are
 not a class macro over instance IDs. Instance F1 and DSC-TP retain ID matching.
+
+Semantic cases with several classes (e.g. all organs of a RAOS-Real case in one
+row) are also scored per class: per_class.csv has one row per case and class
+present in the reference, and class_aggregate.csv the per-class means and their
+unweighted average ("class average"), the summary used in the paper.
 """
 
 from __future__ import annotations
@@ -28,6 +33,8 @@ from drsam3.metrics import (foreground_metrics, instance_metrics, load_manifest,
 
 
 METRICS = ("dice", "nsd", "instance_f1", "dsc_tp")
+CLASS_FIELDS = ("case_id", "subject_id", "session", "modality", "model", "reference_kind",
+                "class_id", "class_name", "dice", "nsd")
 FIELDS = (
     "case_id", "subject_id", "sequence_id", "session", "modality", "organ", "model",
     "reference_kind", "metric_type", "status", "error", "scored", "empty_prediction",
@@ -44,11 +51,26 @@ def _resolve(path: Any, parent: Path) -> Path:
     return candidate if candidate.is_absolute() else parent / candidate
 
 
+def _class_names(manifest: Path, item: dict[str, Any]) -> dict[int, str]:
+    """Prompt text per class ID, read from the prepared input (empty if unavailable)."""
+    try:
+        with np.load(_resolve(item.get("image_path"), manifest.parent), allow_pickle=False) as archive:
+            prompts = json.loads(str(archive["text_prompts_json"].item()))
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {int(key): (value[0] if isinstance(value, list) else str(value))
+            for key, value in prompts.items() if str(key).isdigit()}
+
+
 def score_cases(
     manifest: str | Path, predictions: str | Path, model: str,
     surface_tolerance: float | None = None, surface_tolerance_unit: str | None = None,
+    class_rows: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return one explicit status row for every manifest case, including errors."""
+    """Return one explicit status row for every manifest case, including errors.
+
+    class_rows: if a list is given, one row per scored semantic case and reference class is appended.
+    """
     manifest, predictions = Path(manifest), Path(predictions)
     rows = []
     for item in load_manifest(manifest):
@@ -101,6 +123,13 @@ def score_cases(
                           **instance_metrics(gt, pred)}
             else:
                 values = semantic_metrics(gt, pred, spacing, tolerance)
+                if class_rows is not None:
+                    names = _class_names(manifest, item)
+                    for entry in values["per_class"]:
+                        class_rows.append({**{field: row[field] for field in (
+                            "case_id", "subject_id", "session", "modality", "model", "reference_kind")},
+                            "class_id": entry["class_id"], "class_name": names.get(entry["class_id"], ""),
+                            "dice": entry["dice"], "nsd": entry["nsd"]})
             row.update({key: value for key, value in values.items() if key in FIELDS})
             expected = METRICS if instance_label else ("dice", "nsd")
             row["scored"] = all(np.isfinite(row[key]) for key in expected)
@@ -149,6 +178,26 @@ def aggregate_cases(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return output
 
 
+def aggregate_classes(class_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per-class means over the cases containing the class, then their unweighted average."""
+    groups: dict[tuple, list[dict[str, Any]]] = defaultdict(list)
+    for row in class_rows:
+        groups[(row["model"], row["modality"], row["reference_kind"], row["class_id"], row["class_name"])].append(row)
+    output, averages = [], defaultdict(list)
+    for key, rows in sorted(groups.items(), key=lambda item: (item[0][:3], item[0][3])):
+        result = dict(zip(("model", "modality", "reference_kind", "class_id", "class_name"), key))
+        result.update(n_cases=len(rows), dice=float(np.mean([float(r["dice"]) for r in rows])),
+                      nsd=float(np.mean([float(r["nsd"]) for r in rows])))
+        output.append(result)
+        averages[key[:3]].append(result)
+    for key, results in sorted(averages.items()):
+        output.append({**dict(zip(("model", "modality", "reference_kind"), key)), "class_id": "",
+                       "class_name": "class average", "n_cases": len(results),
+                       "dice": float(np.mean([r["dice"] for r in results])),
+                       "nsd": float(np.mean([r["nsd"] for r in results]))})
+    return output
+
+
 def _write_csv(path: Path, rows: list[dict[str, Any]], fieldnames=None) -> None:
     if fieldnames is None:
         fieldnames = list(rows[0]) if rows else []
@@ -170,14 +219,18 @@ def main(argv=None) -> int:
     parser.add_argument("--surface-tolerance", type=float)
     parser.add_argument("--surface-tolerance-unit", choices=("mm", "um"))
     args = parser.parse_args(argv)
+    class_rows: list[dict[str, Any]] = []
     try:
         rows = score_cases(args.manifest, args.predictions, args.model,
-                           args.surface_tolerance, args.surface_tolerance_unit)
+                           args.surface_tolerance, args.surface_tolerance_unit, class_rows)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     _write_csv(args.output_dir / "per_case.csv", rows, FIELDS)
     _write_csv(args.output_dir / "aggregate.csv", aggregate_cases(rows))
+    if class_rows:
+        _write_csv(args.output_dir / "per_class.csv", class_rows, CLASS_FIELDS)
+        _write_csv(args.output_dir / "class_aggregate.csv", aggregate_classes(class_rows))
     failed = sum(not bool(row["scored"]) for row in rows)
     print(json.dumps({"cases": len(rows), "scored": len(rows) - failed, "errors": failed,
                       "reports": str(args.output_dir)}))

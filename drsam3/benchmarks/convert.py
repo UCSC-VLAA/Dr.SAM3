@@ -269,16 +269,47 @@ def _geometry(row: dict[str, Any], metadata: dict[str, Any], prefix: str,
 
 
 def _normalization(array: np.ndarray, value: Any) -> tuple[np.ndarray, dict[str, Any]]:
+    """Image-only intensity conversion to uint8.
+
+    uint8_window      clip to [low, high] (e.g. HU) and map linearly to 0..255
+    uint8_percentile  clip to the lower/upper percentiles of the volume or of each output-Z slice
+                      (``scope``), computed over all voxels or only the nonzero ones (``voxels``)
+    Both truncate to uint8 after scaling, as the conversions used for the paper did.
+    """
     if value in (None, "none"):
         return array, {"method": "none"}
-    if not isinstance(value, dict) or value.get("method") != "uint8_percentile":
-        raise ValueError("normalization must be 'none' or {method: uint8_percentile, lower: ..., upper: ...}")
+    method = value.get("method") if isinstance(value, dict) else None
+    if method == "uint8_window":
+        if "low" not in value or "high" not in value:
+            raise ValueError("Window normalization requires explicit low and high values")
+        low, high = float(value["low"]), float(value["high"])
+        if not (np.isfinite(low) and np.isfinite(high) and low < high):
+            raise ValueError("Window normalization requires finite low < high")
+        source = array.astype(np.float32)
+        scaled = np.clip((source - np.float32(low)) / np.float32(high - low), 0, 1) * np.float32(255)
+        return scaled.astype(np.uint8), {"method": "uint8_window", "low": low, "high": high}
+    if method != "uint8_percentile":
+        raise ValueError("normalization must be 'none', {method: uint8_window, low: ..., high: ...} "
+                         "or {method: uint8_percentile, lower: ..., upper: ...}")
     if "lower" not in value or "upper" not in value:
         raise ValueError("Percentile normalization requires explicit lower and upper percentiles")
     lower, upper = float(value["lower"]), float(value["upper"])
     scope = value.get("scope", "volume")
+    voxels = value.get("voxels", "all")
     if not (0 <= lower < upper <= 100) or scope not in ("volume", "slice"):
         raise ValueError("Invalid percentile bounds or scope; scope is volume or slice along output Z")
+    if voxels not in ("all", "nonzero") or (voxels == "nonzero" and scope != "volume"):
+        raise ValueError("voxels is 'all' or 'nonzero' (nonzero only with scope volume)")
+    if voxels == "nonzero":
+        source = array.astype(np.float32)
+        if not (source > 0).any():
+            raise ValueError("Nonzero-percentile normalization needs positive voxels")
+        low, high = (np.float32(v) for v in np.percentile(source[source > 0], [lower, upper]))
+        if not high > low:
+            raise ValueError("Nonzero-percentile normalization needs distinct percentiles")
+        output = (np.clip((source - low) / (high - low), 0, 1) * np.float32(255)).astype(np.uint8)
+        return output, {"method": "uint8_percentile", "lower": lower, "upper": upper, "scope": scope,
+                        "voxels": voxels}
     source = array.astype(np.float64)
     percentile_axes = None if scope == "volume" else (1, 2)
     low, high = np.percentile(source, [lower, upper], axis=percentile_axes, keepdims=True)
@@ -388,8 +419,9 @@ def _audit(rows: list[dict[str, Any]], protocol: Protocol) -> list[str]:
             warnings.append(f"Observed {actual} unique {field}; the paper used {expected}. Counts are reported, not enforced.")
     if protocol.name == "QUADRA":
         organs = {row["organ"] for row in rows}
-        if len(organs) != 5:
-            warnings.append(f"Observed {len(organs)} organs; the paper used 5.")
+        if organs != {"all"} and len(organs) != 4:
+            warnings.append(f"Observed {len(organs)} organs; the paper used 4 (liver, left and right kidney, urinary "
+                            "bladder), or one row per volume with organ 'all'.")
         for organ in sorted(organs):
             selected = [row for row in rows if row["organ"] == organ]
             keys = [(row["subject_id"], row["session"]) for row in selected]

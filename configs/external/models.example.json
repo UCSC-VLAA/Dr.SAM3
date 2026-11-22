@@ -32,10 +32,11 @@
         "img_size": 504,
         "threshold": 0.5,
         "batch_size": 8,
-        "assembly_mode": "confidence"
+        "assembly_mode": "confidence",
+        "voting": null
       },
       "provenance": {
-        "method": "Dr.SAM3-T (detector + tracker)"
+        "method": "Dr.SAM3-T (detector + tracker, cross-view label voting on CT/MR/PET)"
       }
     },
     {

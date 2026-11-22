@@ -23,7 +23,10 @@ import numpy as np
 from .metrics import load_manifest, load_numeric_volume, validate_label_volume
 
 
-PARAMETERS = {"img_size": 504, "threshold": 0.5, "batch_size": 8, "assembly_mode": "confidence"}
+PARAMETERS = {"img_size": 504, "threshold": 0.5, "batch_size": 8, "assembly_mode": "confidence",
+              "voting": None, "voting_cap": 320, "modality_prefix": True}
+# voting: cross-view label voting of Dr.SAM3-T (None = on for the tracker, off for the detector);
+# modality_prefix: prepend the modality word to every prompt (the paper omits it on QUADRA_HC).
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -104,7 +107,12 @@ def _select_models(payload: dict[str, Any], selected: list[str] | None) -> list[
                 or not isinstance(parameters["batch_size"], int) or parameters["batch_size"] <= 0
                 or not isinstance(parameters["threshold"], (int, float))
                 or not 0 <= parameters["threshold"] <= 1
-                or parameters["assembly_mode"] not in ("confidence", "overwrite")):
+                or parameters["assembly_mode"] not in ("confidence", "overwrite")
+                or not (parameters["voting"] is None or isinstance(parameters["voting"], bool))
+                or (parameters["voting"] is True and backend != "tracker")
+                or not isinstance(parameters["voting_cap"], int) or isinstance(parameters["voting_cap"], bool)
+                or parameters["voting_cap"] <= 0
+                or not isinstance(parameters["modality_prefix"], bool)):
             raise ValueError(f"Invalid inference parameters for {model['name']}")
         model["parameters"] = parameters
         expected = model.get("checkpoint_sha256", {})
@@ -337,12 +345,17 @@ def run_suite(suite, models, output_dir, selected=None, dry_run=False, predictor
                         {"case_id": row["case_id"], "sha256": _sha256(predictions / f"{row['case_id']}.npz")}
                         for row in context["cases"] if (predictions / f"{row['case_id']}.npz").is_file()
                     ]
-                from scripts.analysis.score_external import FIELDS, _write_csv, aggregate_cases, score_cases
-                rows = score_cases(context["manifest"], predictions, model["name"])
+                from scripts.analysis.score_external import (CLASS_FIELDS, FIELDS, _write_csv, aggregate_cases,
+                                                             aggregate_classes, score_cases)
+                class_rows = []
+                rows = score_cases(context["manifest"], predictions, model["name"], class_rows=class_rows)
                 report_dir = model_dir / "reports"
                 report_dir.mkdir()
                 _write_csv(report_dir / "per_case.csv", rows, FIELDS)
                 _write_csv(report_dir / "aggregate.csv", aggregate_cases(rows))
+                if class_rows:
+                    _write_csv(report_dir / "per_class.csv", class_rows, CLASS_FIELDS)
+                    _write_csv(report_dir / "class_aggregate.csv", aggregate_classes(class_rows))
                 unscored = [row for row in rows if not row["scored"]]
                 model_result.update(n_cases=len(rows), n_scored=len(rows) - len(unscored))
                 if unscored:

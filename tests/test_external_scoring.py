@@ -159,3 +159,38 @@ def test_qualitative_report_requires_explicit_cases_and_uses_middle_slice(tmp_pa
     assert records[0]["reference_kind"] == "silver_fused"
     assert (output / "case2.png").is_file() and not (output / "case1.png").exists()
     assert "not manual ground truth" in (output / "index.html").read_text()
+
+
+def test_multi_class_cases_are_scored_per_class(tmp_path):
+    from scripts.analysis.score_external import aggregate_classes
+
+    predictions = tmp_path / "predictions"
+    predictions.mkdir()
+    (tmp_path / "inputs").mkdir()
+    rows = []
+    for case_id, with_second in (("a", True), ("b", False)):
+        gt = np.zeros((4, 8, 8), np.uint8)
+        gt[1:3, 1:4, 1:4] = 1
+        if with_second:
+            gt[1:3, 5:8, 5:8] = 2
+        pred = gt.copy()
+        pred[pred == 2] = 0  # class 2 missed
+        np.savez(tmp_path / f"{case_id}_gt.npz", gts=gt)
+        np.savez(predictions / f"{case_id}.npz", segs=pred)
+        np.savez(tmp_path / "inputs" / f"{case_id}.npz", imgs=np.zeros(gt.shape, np.uint8),
+                 text_prompts_json=np.asarray(json.dumps({"1": "Liver", "2": "Spleen", "instance_label": 0})))
+        rows.append({"case_id": case_id, "label_path": f"{case_id}_gt.npz", "image_path": f"inputs/{case_id}.npz",
+                     "instance_label": "0", "spacing_z": "1", "spacing_y": "1", "spacing_x": "1",
+                     "spacing_unit": "mm", "surface_tolerance": "2", "surface_tolerance_unit": "mm",
+                     "modality": "CT", "reference_kind": "manual"})
+    manifest = tmp_path / "manifest.csv"
+    with manifest.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    class_rows = []
+    score_cases(manifest, predictions, "m", class_rows=class_rows)
+    assert [(r["case_id"], r["class_name"], r["dice"]) for r in class_rows] == [
+        ("a", "Liver", 1.0), ("a", "Spleen", 0.0), ("b", "Liver", 1.0)]
+    summary = {r["class_name"]: (r["n_cases"], r["dice"]) for r in aggregate_classes(class_rows)}
+    assert summary == {"Liver": (2, 1.0), "Spleen": (1, 0.0), "class average": (2, 0.5)}

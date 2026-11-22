@@ -288,3 +288,21 @@ def test_large_world_origin_cannot_hide_unoverridden_reference_translation(tmp_p
     manifest.write_text(json.dumps(content))
     with pytest.raises(ValueError, match="image and label affines differ"):
         convert_manifest("liqa", manifest, tmp_path / "out")
+
+
+def test_window_and_nonzero_percentile_normalization():
+    from drsam3.benchmarks.convert import _normalization
+
+    hu = np.array([[[-1000, -160, 40, 240, 1000]]], dtype=np.int16)
+    out, record = _normalization(hu, {"method": "uint8_window", "low": -160, "high": 240})
+    np.testing.assert_array_equal(out, [[[0, 0, 127, 255, 255]]])
+    assert record == {"method": "uint8_window", "low": -160.0, "high": 240.0}
+    with pytest.raises(ValueError, match="low < high"):
+        _normalization(hu, {"method": "uint8_window", "low": 10, "high": 10})
+    mr = np.zeros((1, 10, 10), np.float32)
+    mr[0, :5] = np.arange(1, 51, dtype=np.float32).reshape(5, 10)
+    out, record = _normalization(mr, {"method": "uint8_percentile", "lower": 0, "upper": 100, "voxels": "nonzero"})
+    assert out[0, 0, 0] == 0 and out[0, 4, 9] == 255 and (out[0, 5:] == 0).all()
+    assert record["voxels"] == "nonzero"
+    with pytest.raises(ValueError, match="nonzero only with scope volume"):
+        _normalization(mr, {"method": "uint8_percentile", "lower": 0, "upper": 100, "voxels": "nonzero", "scope": "slice"})

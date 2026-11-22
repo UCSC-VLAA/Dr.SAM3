@@ -23,7 +23,8 @@ PROTOCOLS = {
         notes=(
             "The paper uses 30 hepatobiliary-phase (GE D4) MR liver volumes from the LiQA training release.",
             "Input selection and text prompts must be supplied explicitly.",
-            "Record any intensity preprocessing explicitly.",
+            "The paper's input: 0.5/99.5 percentiles of the nonzero voxels mapped to uint8 "
+            "(uint8_percentile with voxels 'nonzero').",
         ),
     ),
     "cetus": Protocol(
@@ -32,14 +33,17 @@ PROTOCOLS = {
         notes=(
             "CETUS headers declare mm but store metre-scale spacing; prepared spacing is multiplied by 1000.",
             "Prepared spacing must lie between 0.1 and 5 mm on every axis.",
-            "The paper uses 90 volumes (45 patients, end-diastole and end-systole) and resamples case_id.",
+            "CETUS is not part of the paper's evaluation; this converter is provided for further experiments.",
         ),
     ),
     "quadra": Protocol(
         "QUADRA", "PET", "mm", ("mm", "m", "um"), "subject_id", "ct_moose_silver",
         expected_subjects=48,
         notes=(
-            "The paper uses 48 subjects with test and retest PET volumes for 5 organs (96 volumes per organ).",
+            "The paper uses 48 subjects with test and retest PET volumes (96) and 4 organs: liver, left and right "
+            "kidney, urinary bladder.",
+            "The paper's input: per-slice 0.5/99.5 percentiles mapped to uint8 (uint8_percentile, scope 'slice'); "
+            "Dr.SAM3 is prompted with the organ name only (model parameter modality_prefix false).",
             "Reference masks are automatic CT MOOSE labels. They must already be aligned/resampled to the supplied PET grid.",
             "No registration or resampling is performed here; available image/label affines must agree.",
             "Bootstrap subject_id clusters keep both sessions together.",
@@ -47,8 +51,12 @@ PROTOCOLS = {
     ),
     "raos": Protocol(
         "RAOS", "CT", "mm", ("mm", "m", "um"), "case_id", "benchmark_reference",
+        expected_cases=93,
         notes=(
-            "The paper uses 126 RAOS-Real cases and 12 abdominal organs, averaging organ means equally.",
+            "The paper uses the 93 RAOS-Real cases that are not WORD scans (configs/external/raos_word_free_93.txt) "
+            "and 12 abdominal organs, averaging organ means equally.",
+            "Main table: W400/L40 window (uint8_window -160..240 HU); further conversions: nnU-Net clip "
+            "(-951..764.65 HU) and per-volume 0.5/99.5 percentiles.",
             "Dataset paths, class IDs, prompts, and any label remapping must be supplied explicitly.",
         ),
     ),
